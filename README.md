@@ -2,50 +2,45 @@
 
 [![macOS Conformance CI](https://github.com/rhochoi/mac-cleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/rhochoi/mac-cleaner/actions/workflows/ci.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
-[![Zero Dependencies](https://img.shields.io/badge/dependencies-zero-brightgreen.svg)](#architecture)
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-orange.svg)](LICENSE)
 
-> **Honest macOS storage inspector, blind-spot & updater-loop detector, fail-closed cleaner, and metadata-preserving high-speed file relocator — zero external dependencies, plus an AI Agent Skill.**
+A zero-dependency CLI for figuring out what is actually eating your Mac's "System Data", checking what an unfamiliar file belongs to without guessing, and moving heavy folders to an external drive without stripping macOS metadata.
 
-[한국어 설명서 (README.ko.md)](README.ko.md)
+[한국어 README](README.ko.md)
 
----
+> **Note:** Interactive terminal output is currently in Korean (`--json` uses English keys). English CLI localization is on the roadmap.
 
-## Why `mac-cleaner`?
+## Why I built this
 
-Most macOS disk cleaners do two risky things: they **guess** what a folder is from its name, and they hide **why** your "System Data" keeps growing back every week.
+Every few weeks on a 256 GB Mac, "System Data" quietly climbs until you are down to single-digit gigabytes. Clearing caches once rarely fixes it for long, because the real culprits are usually spread across places most cleaners skip:
 
-`mac-cleaner` takes a ground-truth engineering approach:
+- **Stuck app updaters** (`*-updater`, `*.ShipIt`, `*.code_sign_clone`) repeatedly downloading updates that never finish applying.
+- **Orphaned LaunchAgents / LaunchDaemons** left behind after deleting an app, still waking up in the background.
+- **Old cleanup archives and installers** (`.tar.gz`, `.dmg`, `.pkg`) sitting forgotten in cache folders or `~/Downloads`.
+- **Duplicate Xcode Simulator runtimes** tucked away in `/System/Library/AssetsV2`.
+- **APFS purgeable space and TCC-restricted folders** that macOS lumps into one opaque "System Data" bar.
 
-1. **Honest provenance tracing (0% hallucination on unknowns)**
-   Queries native macOS metadata in order: `pkgutil` receipts → `codesign` signer → `xattr` (`com.apple.quarantine` & `kMDItemWhereFroms`) → `Info.plist`/LaunchAgents → file magic bytes. If no direct OS evidence exists, it **explicitly says "unknown"** and blocks auto-deletion.
-2. **Finds the real "System Data" blind spots**
-   Detects Electron/Squirrel **updater infinite loops** (`*-updater`, `*.ShipIt`, `*.code_sign_clone`), **orphan LaunchAgents/LaunchDaemons** left behind by deleted apps, **forgotten cleanup archives** (`.tar.gz`), duplicate **Xcode Simulator runtimes**, **APFS Purgeable space** (`NSURLVolumeAvailableCapacityForImportantUsageKey`), and **TCC/permission blind-spot gaps**.
-3. **5-tier fail-closed safety boundaries**
-   Every write/delete defaults to **DRY-RUN**, checks live file locks via `lsof` (failing **closed** on timeout/error), quarantines before deleting, and separates `system_immutable` from `user_precious` (so your backups & archives are protected from auto-delete, while still allowed to relocate to an external SSD).
-4. **Fast, macOS-native metadata-preserving relocation**
-   - Same volume: `O(1)` atomic rename (`< 0.1s`).
-   - Cross volume (external SSD): 4 MiB parallel streaming + single-pass SHA-256 + native `libSystem` `copyfile(ACL | STAT | XATTR)` (preserving Finder tags, quarantine, `WhereFroms`, resource forks, ACLs, timestamps) + hardlink inode topology + APFS clone warning + `checkpoint.jsonl` resume + `undo`.
-5. **1-step human-friendly CLI + AI Agent Skill**
-   `scan` creates a numbered action plan (`#1, #2...`) written in plain language — run `mac-cleaner do 1,3 --execute` or `mac-cleaner move #5 /Volumes/SSD --execute`. Also ships with a portable Agent Skill ([`skill/SKILL.md`](skill/SKILL.md)) for **Gemini, Codex, and Claude Code**.
+Most cleanup tools either ask you to trust a black-box button or guess what a folder is from its name. `mac-cleaner` was built around three simple rules instead:
 
----
+1. **Prove what a file is, or say "unknown".** `inspect` checks macOS installer receipts (`pkgutil`), code signatures (`codesign`), extended attributes (`com.apple.quarantine`, `kMDItemWhereFroms`), bundle `Info.plist` / launch plists, and file magic bytes. If none of those match, it prints `unknown` along with the raw facts (size, owner, modified date, extensions) and refuses to auto-delete it.
+2. **Dry-run by default, fail closed on locks.** Nothing is deleted or moved unless you pass `--execute`. Before touching a directory or SQLite database, it checks `lsof` for open file handles. If `lsof` times out or fails, it assumes the file is busy and backs off.
+3. **Move big folders properly, not just `mv`.** On the same disk it does an instant atomic rename. Across volumes (such as an external SSD), it streams in parallel with 4 MiB chunks, computes SHA-256 on the fly, preserves Finder tags, quarantine/origin xattrs, resource forks, ACLs, timestamps (via `libSystem`'s `copyfile`), and hardlinks, writes a resume checkpoint in case the cable disconnects, and records an undo entry.
 
-## Quick Start
+## Install
 
-### Option 1: One-line install (macOS, Python 3.9+, zero pip downloads)
+Requires macOS and Python 3.9+. No pip packages or Homebrew dependencies needed: it uses only the Python standard library plus `ctypes` bindings to macOS `libSystem` and `CoreFoundation`.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rhochoi/mac-cleaner/main/install.sh | bash
 ```
 
-To also link the AI Agent Skill into `~/.gemini/config/skills`, `~/.codex/skills`, and `~/.claude/skills`:
+If you use **Claude Code**, **Codex**, or **Gemini CLI**, pass `--with-skill` to also link [`skill/SKILL.md`](skill/SKILL.md) into your local agent skills directories:
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/rhochoi/mac-cleaner/main/install.sh | bash -s -- --with-skill
 ```
 
-### Option 2: From a local clone
+Or install from a local clone:
 
 ```bash
 git clone https://github.com/rhochoi/mac-cleaner.git
@@ -53,32 +48,32 @@ cd mac-cleaner
 ./install.sh --with-skill
 ```
 
----
+To remove the CLI and skill symlinks later (while keeping your ledger and config in `~/.mac-cleaner`):
+
+```bash
+./install.sh --uninstall
+```
 
 ## Usage
 
-### 1. Full diagnostic & numbered action plan (100% read-only)
+### 1. Scan your Mac (read-only)
 
 ```bash
 mac-cleaner scan
 ```
 
-Produces a plain-language report covering:
-- Disk usage, APFS Purgeable space, and unmeasured/TCC blind-spot gap
-- Auto-updater infinite loops (`*-updater`, `*.ShipIt`, `*.code_sign_clone`)
-- Orphan LaunchAgents / LaunchDaemons (apps deleted, background plists still firing)
-- Forgotten `.tar.gz` archives & old `.dmg`/`.pkg` installers in `~/Downloads`
-- Xcode Simulator runtimes & regenerable developer caches (Homebrew, npm/pnpm/Yarn/Bun, uv/pip, Gradle, Cargo, Xcode DerivedData, Adobe Media Cache)
-- Numbered Action Plan (`#1, #2...`) saved to `~/.mac-cleaner/last_plan.json`
+This checks APFS volume space (including Purgeable capacity), stuck updaters, orphaned daemons, forgotten archives, Simulator runtimes, developer caches (Homebrew, npm/pnpm/Yarn/Bun, uv/pip, Gradle, Cargo, Xcode DerivedData, Adobe Media Cache), and permission-blocked folders. It saves a numbered plan (`#1`, `#2`, ...) to `~/.mac-cleaner/last_plan.json`.
 
-### 2. Clean chosen items in 1 step
+### 2. Clean specific items by number
 
 ```bash
-mac-cleaner do 1,3            # Dry-run preview (deletes nothing)
-mac-cleaner do 1,3 --execute  # Execute after reviewing preview
+mac-cleaner do 1,3            # preview only
+mac-cleaner do 1,3 --execute  # actually run after checking the preview
 ```
 
-### 3. Inspect any mystery file or folder honestly
+Items marked as user data (like iPhone backups or Xcode Archives) are blocked from `do`, so you can only move them or handle them manually.
+
+### 3. Inspect a mystery file or folder
 
 ```bash
 mac-cleaner inspect ~/Library/Application\ Support/SomeFolder
@@ -86,42 +81,42 @@ mac-cleaner inspect /Library/Frameworks/Python.framework
 mac-cleaner inspect '#4'
 ```
 
-### 4. Relocate heavy folders fast & losslessly (with Undo)
+### 4. Move heavy folders to another drive (with undo)
 
 ```bash
-# Preview move (supports #N from scan plan or any path)
+# Preview the transfer (accepts a path or #N from the last scan)
 mac-cleaner move '#5' /Volumes/ExternalSSD
 
-# Execute move (add --symlink if an app still expects the original path)
+# Run the transfer (add --symlink if an app still expects the original path)
 mac-cleaner move '#5' /Volumes/ExternalSSD --execute
 
-# Revert cleanly to original location (duplicate undo is blocked automatically)
+# Put it back where it came from
 mac-cleaner undo <move_id_or_path> --execute
 ```
 
-### 5. Other commands
+### Other subcommands
 
 ```bash
 mac-cleaner archives [--older-than-days 7] [--execute]
-mac-cleaner clean <allowlisted_cache_dir...> [--with-archive] [--vacuum] [--execute]
+mac-cleaner clean <cache_dir...> [--with-archive] [--vacuum] [--execute]
 mac-cleaner restore <archive.tar.gz> <dest_dir> [--execute]
 ```
 
----
+## Safety boundaries
 
-## 5-Tier Safety Boundaries
+`mac-cleaner` separates paths into five groups so a cleanup command never wanders into the wrong place:
 
-| Tier | Examples | Auto-Delete (`do`/`clean`) | Relocate (`move`) |
+| Category | Examples | `do` / `clean` | `move` |
 |---|---|---|---|
-| **1. `system_immutable`** | `/System`, `/usr`, `/private/var/db`, `com.apple.*` | Blocked | Blocked |
-| **2. `ephemeral_cache`** | Homebrew, npm/pnpm/Yarn/Bun, uv/pip, Gradle, Cargo, Xcode DerivedData, browser/Electron caches | Allowed (when unlocked) | Allowed |
-| **3. `redownloadable_asset`** | HuggingFace / Ollama / LM Studio models, CoreSimulator runtimes | Guided (`simctl` / manual) | Allowed |
-| **4. `user_precious`** | iPhone/iPad `MobileSync/Backup`, Xcode `Archives`, Docker VMs, Git worktrees, `extra_protected` | **Blocked** | **Allowed** |
-| **5. `unknown_or_general`** | Anything without verified OS provenance | **Blocked** | Allowed (with inspection) |
+| System | `/System`, `/usr`, `/private/var/db`, `com.apple.*` | Blocked | Blocked |
+| Regenerable cache | Homebrew, npm/pnpm/Yarn/Bun, uv/pip, Gradle, Cargo, Xcode DerivedData, browser/Electron caches | Allowed when unlocked | Allowed |
+| Redownloadable assets | HuggingFace / Ollama / LM Studio models, CoreSimulator runtimes | Guided (`simctl` / manual) | Allowed |
+| User data | iPhone/iPad `MobileSync/Backup`, Xcode `Archives`, Docker VMs, Git worktrees, custom `extra_protected` | Blocked | Allowed |
+| Unknown | Anything without verified OS provenance | Blocked | Allowed after inspection |
 
-### Custom Configuration (`~/.mac-cleaner/config.json`)
+### Optional config (`~/.mac-cleaner/config.json`)
 
-Optionally add your own protected or cleanable paths without modifying source code:
+You can add your own protected paths or extra cache directories without touching the code:
 
 ```json
 {
@@ -138,42 +133,30 @@ Optionally add your own protected or cleanable paths without modifying source co
 }
 ```
 
----
-
-## Verification (`78/78` Adversarial Conformance Suite)
-
-`tests/conformance.py` verifies **7 objective third-party metrics (`M1–M7`)** using external macOS tools (`shasum`, `xattr`, `stat`, `tar`, `find`, `lsof`, `sqlite3`, `git`) inside isolated temporary sandboxes — never trusting the engine's self-report.
+## Testing
 
 ```bash
 python3 -I tests/conformance.py
 ```
 
-| Metric | What is Proven | Pass Criterion |
-|---|---|---|
-| **M1 Asset Safety** | Protected file SHA-256 + `xattr` digests + `git status` | `1.0` (0 byte or xattr changes) |
-| **M2 Recovery Yield** | `statvfs` net reclaim, dry-run prediction accuracy, idempotency | Yield `> 0`, accuracy `>= 95%`, residual ops `== 0` |
-| **M3 Lock & Boundary Guard** | Fail-closed `lsof` (open fd / timeout / missing binary), symlink loops, WAL locks, `com.apple.*` guard | `0` violations |
-| **M4 Inspection Calibration** | Blind golden corpus (11 known + 10 unknown random binary items) | **`0%` unknown hallucination**, `100%` verified precision |
-| **M5 Relocation Fidelity** | External `/usr/bin/xattr` + `shasum` + `stat` hardlink inode sharing + disconnect resume + duplicate undo block + O(1) speed | `100%` fidelity, same-vol `< 0.1s` |
-| **M6 Blind-Spot Detection F1** | Isolated fixtures for orphan daemons, updater loops, forgotten archives + APFS Purgeable & gap | `F1 = 1.0` (100% recall, 0 FP) |
-| **M7 Human UX & Repo Hygiene** | Forbidden kernel jargon linter + 1-step `scan → do / move #N` E2E + zero hardcoded personal paths | `0` leaks |
+The test suite runs 78 scenarios inside an isolated temporary directory and verifies disk state using macOS system tools (`shasum`, `xattr`, `stat`, `tar`, `find`, `lsof`, `sqlite3`, `git`) rather than trusting the tool's own return codes. It covers:
 
----
+- Open file descriptor locks, `lsof` timeouts/failures, symlink loops, path traversal, and `com.apple.*` blocking
+- SQLite WAL-mode `VACUUM` with companion `-wal` lock checks and integrity verification
+- Cross-volume move round-trips verified with `/usr/bin/xattr` and `stat` (hardlink inode sharing), mid-transfer disconnect recovery via `checkpoint.jsonl`, and duplicate `undo` rejection
+- Inspecting 11 known file types and 10 random unknown binaries (verifying it never guesses on unknowns)
+- Isolated fixtures for orphaned daemons, stuck updaters, and stale archives
 
-## Architecture
+## Project layout
 
-- Zero third-party Python dependencies (pure Python 3.9+ standard library + direct `ctypes` bindings to macOS `/usr/lib/libSystem.B.dylib` and `CoreFoundation.framework`).
-- Package layout:
-  - [`src/mac_cleaner/common.py`](src/mac_cleaner/common.py) — 5-tier boundary guard, native `xattr`/`copyfile`/CoreFoundation Purgeable/APFS `F_LOG2PHYS_EXT` clone detection, fail-closed `lsof` locking
-  - [`src/mac_cleaner/inspect_engine.py`](src/mac_cleaner/inspect_engine.py) — Provenance chain (`pkgutil`, `codesign`, `xattr`, `Info.plist`, magic bytes) with honest `unknown` boundary
-  - [`src/mac_cleaner/audit_engine.py`](src/mac_cleaner/audit_engine.py) — Full storage scan, updater loops, orphan daemons, forgotten archives, Simulator runtimes, Purgeable/TCC gap, numbered plan generator
-  - [`src/mac_cleaner/clean_engine.py`](src/mac_cleaner/clean_engine.py) — Fail-closed direct prune, verified archive-and-prune, SQLite WAL-safe VACUUM, orphan daemon bootout, `simctl` wrapper, atomic restore
-  - [`src/mac_cleaner/relocate_engine.py`](src/mac_cleaner/relocate_engine.py) — O(1) same-volume rename & parallel cross-volume streaming move with metadata/hardlink fidelity, checkpoint resume, and state-machine `undo`
-  - [`src/mac_cleaner/verify_metrics.py`](src/mac_cleaner/verify_metrics.py) — Objective `M1–M7` measurement & scoring engine
-  - [`skill/SKILL.md`](skill/SKILL.md) — Portable AI Agent Skill definition
-
----
+- [`src/mac_cleaner/common.py`](src/mac_cleaner/common.py) — path boundaries, `libSystem` / `CoreFoundation` bindings (`xattr`, `copyfile`, Purgeable space, APFS `F_LOG2PHYS_EXT`), fail-closed `lsof` checks
+- [`src/mac_cleaner/inspect_engine.py`](src/mac_cleaner/inspect_engine.py) — provenance lookup (`pkgutil`, `codesign`, `xattr`, plists, file headers)
+- [`src/mac_cleaner/audit_engine.py`](src/mac_cleaner/audit_engine.py) — full disk audit, APFS plist container parser, blind-spot & updater-loop scan, numbered plan builder
+- [`src/mac_cleaner/clean_engine.py`](src/mac_cleaner/clean_engine.py) — cache pruning, verified archive-and-prune, SQLite `VACUUM`, daemon `bootout`, `simctl` wrapper, restore
+- [`src/mac_cleaner/relocate_engine.py`](src/mac_cleaner/relocate_engine.py) — same-volume rename and cross-volume parallel copy with metadata preservation, resume, and undo
+- [`src/mac_cleaner/verify_metrics.py`](src/mac_cleaner/verify_metrics.py) — baseline snapshot and post-run verification helpers
+- [`skill/SKILL.md`](skill/SKILL.md) — agent skill instructions for Claude Code / Codex / Gemini CLI
 
 ## License
 
-Apache License 2.0 — see [LICENSE](LICENSE).
+Apache License 2.0 ([LICENSE](LICENSE))

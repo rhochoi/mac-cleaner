@@ -5,7 +5,7 @@ build-backend = "setuptools.build_meta"
 [project]
 name = "mac-cleaner"
 version = "4.0.0"
-description = "Honest macOS storage inspector, blind-spot & updater-loop detector, fail-closed cleaner, and metadata-preserving high-speed file relocator."
+description = "Find what's inflating macOS System Data, inspect mystery files without guessing, and move heavy folders without losing metadata."
 readme = "README.md"
 license = {text = "Apache-2.0"}
 requires-python = ">=3.9"
