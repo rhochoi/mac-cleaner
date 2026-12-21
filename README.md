@@ -1,4 +1,4 @@
-# mac-cleaner (맥 청소부)
+# mac-cleaner
 
 [![macOS Conformance CI](https://github.com/rhochoi/mac-cleaner/actions/workflows/ci.yml/badge.svg)](https://github.com/rhochoi/mac-cleaner/actions/workflows/ci.yml)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9%2B-blue.svg)](https://www.python.org/downloads/)
