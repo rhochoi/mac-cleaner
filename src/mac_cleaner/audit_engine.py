@@ -690,31 +690,50 @@ def _parse_uptime_days():
 
 
 def _parse_apfs_container_info():
+    """Query boot APFS container via `diskutil apfs list -plist` using APFS Roles (volume-name agnostic)."""
     info = {}
     try:
-        r = subprocess.run(["diskutil", "apfs", "list"],
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5, text=True)
-        if r.returncode != 0:
+        r = subprocess.run(["diskutil", "apfs", "list", "-plist"],
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=5)
+        if r.returncode != 0 or not r.stdout:
             return info
-        text = r.stdout
-        first = text.split("+-- Container ")[1] if "+-- Container " in text else text
-        m_cap = re.search(r"Size \(Capacity Ceiling\):\s+(\d+)\s+B", first)
-        m_use = re.search(r"Capacity In Use By Volumes:\s+(\d+)\s+B", first)
-        m_free = re.search(r"Capacity Not Allocated:\s+(\d+)\s+B", first)
-        if m_cap:
-            info["container_total_bytes"] = int(m_cap.group(1))
-        if m_use:
-            info["container_used_bytes"] = int(m_use.group(1))
-        if m_free:
-            info["container_free_bytes"] = int(m_free.group(1))
-        for vol_name, key in (("Macintosh HD - Data", "data_bytes"), ("VM", "vm_bytes"), ("Preboot", "preboot_bytes")):
-            mv = re.search(
-                rf"Name:\s+{re.escape(vol_name)}.*?Capacity Consumed:\s+(\d+)\s+B",
-                first, flags=re.DOTALL,
-            )
-            if mv:
-                info[key] = int(mv.group(1))
-    except (OSError, subprocess.TimeoutExpired):
+        pl = plistlib.loads(r.stdout)
+        containers = pl.get("Containers") or []
+        if not containers:
+            return info
+
+        def _score(c):
+            vols = c.get("Volumes") or []
+            all_roles = {role for v in vols for role in (v.get("Roles") or [])}
+            mounts = {v.get("MountPoint") for v in vols}
+            has_root = ("/" in mounts) or ("/System/Volumes/Data" in mounts)
+            has_sys_and_data = ("System" in all_roles) and ("Data" in all_roles)
+            has_data = "Data" in all_roles
+            return (1 if has_root else 0, 1 if has_sys_and_data else 0, 1 if has_data else 0, int(c.get("CapacityCeiling") or 0))
+
+        target = max(containers, key=_score)
+        cap = target.get("CapacityCeiling")
+        free = target.get("CapacityFree")
+        if cap is not None:
+            info["container_total_bytes"] = int(cap)
+        if free is not None:
+            info["container_free_bytes"] = int(free)
+        if cap is not None and free is not None:
+            info["container_used_bytes"] = max(0, int(cap) - int(free))
+
+        for v in target.get("Volumes") or []:
+            roles = set(v.get("Roles") or [])
+            used = v.get("CapacityInUse")
+            if used is None:
+                continue
+            used = int(used)
+            if "Data" in roles or v.get("MountPoint") == "/System/Volumes/Data":
+                info["data_bytes"] = used
+            elif "VM" in roles:
+                info["vm_bytes"] = used
+            elif "Preboot" in roles:
+                info["preboot_bytes"] = used
+    except (OSError, subprocess.TimeoutExpired, plistlib.InvalidFileException, ValueError):
         pass
     return info
 
@@ -738,6 +757,11 @@ def audit_apfs_volume():
     vm_bytes = apfs.get("vm_bytes", 0)
     real_free = apfs.get("container_free_bytes", free_b)
     real_total = apfs.get("container_total_bytes", total_b)
+    data_consumed = apfs.get("data_bytes")
+    if data_consumed is None:
+        data_consumed = apfs.get("container_used_bytes")
+    if data_consumed is None:
+        data_consumed = max(0, total_b - free_b)
     purge_bytes = purge.get("purgeable_bytes") or 0
     return {
         "volume_path": home, "total_bytes": total_b, "free_bytes": free_b,
@@ -749,7 +773,7 @@ def audit_apfs_volume():
         "important_free_mac": common.format_human_mac(purge["important_usage_bytes"]) if purge.get("important_usage_bytes") else None,
         "container_total_bytes": real_total, "container_free_bytes": real_free,
         "container_used_bytes": apfs.get("container_used_bytes"),
-        "data_consumed_bytes": apfs.get("data_bytes"),
+        "data_consumed_bytes": data_consumed,
         "vm_swap_bytes": vm_bytes, "vm_swap_mac": common.format_human_mac(vm_bytes),
         "uptime_days": uptime_days,
         "reboot_recommended": (vm_bytes >= 6 * 1000**3) or (uptime_days is not None and uptime_days >= 7),
