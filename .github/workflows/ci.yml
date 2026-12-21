@@ -1,0 +1,38 @@
+name: macOS Conformance CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  conformance:
+    runs-on: macos-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python-version: ["3.11", "3.13"]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python ${{ matrix.python-version }}
+        uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python-version }}
+
+      - name: Run 78-scenario adversarial conformance suite (M1-M7)
+        run: python3 -I tests/conformance.py
+
+      - name: Smoke test package install and CLI in isolated venv
+        run: |
+          python3 -m venv .ci-venv
+          .ci-venv/bin/python -m pip install --no-deps .
+          .ci-venv/bin/mac-cleaner --version
+          .ci-venv/bin/mac-cleaner --help
+          .ci-venv/bin/mac-cleaner inspect /System/Library
+          .ci-venv/bin/mac-cleaner scan --no-save-plan > /tmp/ci-scan.txt
+          head -n 30 /tmp/ci-scan.txt
+          rm -rf .ci-venv
